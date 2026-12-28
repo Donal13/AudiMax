@@ -1,0 +1,29 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Text used outside the app's own screens: notification, widgets, Android Auto. -->
+<resources>
+    <string name="app_name">AudiMax</string>
+    <string name="play">Play</string>
+    <string name="pause">Pause</string>
+    <string name="skip_back_seconds">Back %1$d seconds</string>
+    <string name="skip_forward_seconds">Forward %1$d seconds</string>
+    <string name="next_chapter">Next chapter</string>
+    <string name="previous_chapter">Previous chapter</string>
+    <string name="add_bookmark">Add bookmark</string>
+    <string name="bookmark_added">Bookmark added</string>
+    <string name="sleep_timer">Sleep timer</string>
+    <string name="sleep_timer_off">Turn off sleep timer</string>
+    <string name="playback_speed">Playback speed</string>
+    <string name="continue_listening">Continue listening</string>
+    <string name="books">Books</string>
+    <string name="authors">Authors</string>
+    <string name="widget_player_label">AudiMax player</string>
+    <string name="widget_player_description">Controls for your current book. Resize it for chapters, bookmarks, sleep timer and speed.</string>
+    <string name="widget_recent_label">AudiMax continue listening</string>
+    <string name="widget_recent_description">The books you\'re in the middle of. Tap one to play it.</string>
+    <string name="widget_no_book">No book yet</string>
+    <string name="widget_no_book_hint">Tap to choose one</string>
+    <string name="widget_no_recent">Books you\'ve started will appear here</string>
+    <string name="time_left">%1$s left</string>
+    <string name="preview_title">The Time Machine</string>
+    <string name="preview_chapter">Chapter 4 · 2h 10m left</string>
+</resources>

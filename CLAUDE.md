@@ -1,0 +1,32 @@
+# AudiMax: notes for working on this codebase
+
+Private, Android-only audiobook player (Kotlin, Jetpack Compose, Media3, FFmpeg). Sibling of the owner's PodMax app. **No tracking, ads, AI features or network access**: the manifest has no INTERNET permission, and libraries that add one must have it removed.
+
+## Layout
+- `audio/`: `NativeAudio` (JNI: probe, cover, PCM decoder, MP3 index), `Formats` (which engine plays what), `FfmpegDataSource`.
+- `data/`: Room (`db/`), settings (DataStore), `LibraryRepository`, `Backup` (JSON). `data/library/`: `LibraryScanner` (SAF folders to books), `Grouping` (files to books), `Tags`, `Chapters`. The last three are plain Kotlin with unit tests.
+- `playback/`: `PlaybackService` (MediaLibraryService: notification, headset, Android Auto, history), `BookPlayer`, `PlayerConnection` (the UI's hold on the service), `NowPlaying` (in-process state for UI and widgets), `SleepTimer`, `IndexedMp3Extractor`.
+- `widget/`: Glance widgets. `ui/`: Compose screens; `AppUi.kt` has navigation.
+- `app/src/main/cpp/`: `audimax.cpp`, `mp3index.cpp`, and prebuilt FFmpeg static libraries per ABI.
+
+## Design decisions
+- **Two engines.** Android decodes the pairs in `Formats.nativePairs`; everything else goes to FFmpeg. A file that fails natively is switched to FFmpeg and that is remembered (`files.engine`).
+- **`FfmpegDataSource` presents any file as one WAV (RF64) stream**, so ExoPlayer seeks by byte position and speed, silence skipping and volume boost work unchanged. The WAV length comes from the library's duration, because some formats (TrueHD, RealAudio, Shorten) don't state one.
+- **Seeking must be exact**, or bookmarks drift. VBR MP3s use our own frame index: Media3's `FLAG_ENABLE_INDEX_SEEKING` does nothing when the file has a Xing table, which is only good to 1/256 of the file.
+- **`BookPlayer` holds a book's files as ExoPlayer's playlist but shows the session chapters.** Inside the app, positions are milliseconds in the whole book; only `BookPlayer` translates.
+- Books are matched across rescans by key, then by fingerprint (sizes and lengths), so moved or renamed folders keep their progress. `files.groupOverride` holds manual combine/split.
+- The listener's files are never written to.
+- Widget actions connect a MediaController briefly and keep it for a few seconds after starting playback, or Android stops the service before it reaches the foreground.
+- Widgets redraw on player events and when the app is left (`MainActivity.onStop`), not on every settings change.
+
+## Toolchain pins
+AGP 8.13.2 / Kotlin 2.3.21 / KSP 2.3.10 / Compose BOM 2026.06.01 / Media3 1.10.1 / Glance 1.2.0 / NDK 28.2.13676358. Newer AndroidX lines need AGP 9 and compileSdk 37, so upgrade deliberately. `IndexedMp3Extractor` relies on Media3 internals (first sample after a seek belongs to the seek position); rerun `FormatsTest` after a Media3 upgrade.
+
+## Build and test
+- `./gradlew :app:testDebugUnitTest`: grouping and chapters.
+- `tools/device-test.sh [Class#method [file-name-part]]`: `FormatsTest` (every format, both engines) and `BrowseTest` (Android Auto) on a connected device. Test audio is generated and gitignored; see the README. `assets/samples` holds rarer files (APE, Musepack, TAK, Shorten, WMA variants) from FFmpeg's FATE suite.
+- Low-bitrate MP3s start with up to 0.4 s of silence after a seek on Android's decoder (bit reservoir), and Speex and RealAudio bend pure tones. The tests allow for both.
+- Room is at schema version 1, exported to `app/schemas/`. Entity changes need a version bump **and a migration**.
+- FFmpeg: `tools/ffmpeg/build.sh` per ABI. Keep it LGPL: never enable GPL or nonfree parts.
+- Release signing: `keystore.properties` and a `.jks`, both gitignored.
+- The headless emulator crashes on this machine; use `emulator -avd <name> -qt-hide-window -no-audio -no-snapshot-save`.
