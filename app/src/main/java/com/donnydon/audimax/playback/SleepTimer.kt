@@ -53,7 +53,7 @@ class SleepTimer(
     private var snoozeJob: Job? = null
     private var lastUsed: SleepState = SleepState.Off
 
-    /** The listener turned an automatically started timer off; leave it off for this night. */
+    /** When the listener turned the timer off; it then doesn't start by itself for this night. */
     private var declinedAt = 0L
 
     private val shake = ShakeDetector(context) { onShake() }
@@ -67,7 +67,7 @@ class SleepTimer(
     }
 
     fun detach() {
-        cancel()
+        stop()
         player = null
         onAsleep = null
     }
@@ -87,8 +87,14 @@ class SleepTimer(
         }
     }
 
+    /** The listener turns the timer off. */
     fun cancel() {
         if (_state.value != SleepState.Off) declinedAt = SystemClock.elapsedRealtime()
+        stop()
+    }
+
+    /** There is nothing left to time: the book ended or the player closed. */
+    fun stop() {
         stopTimer()
         endSnooze()
     }

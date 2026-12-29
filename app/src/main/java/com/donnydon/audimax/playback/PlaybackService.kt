@@ -286,7 +286,7 @@ class PlaybackService : MediaLibraryService() {
         save()
         endSession()
         openBookId = -1
-        container.sleepTimer.cancel()
+        container.sleepTimer.stop()
         player.close()
         container.scope.launch {
             container.library.setFinished(b.id, true)

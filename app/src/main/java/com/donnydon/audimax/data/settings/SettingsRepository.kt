@@ -51,6 +51,8 @@ data class AppSettings(
     val widgetOpacity: Int = 100,
     val lastBookId: Long = -1,
     val askedNotificationPermission: Boolean = false,
+    /** The library offered to bring over places from another app; from then on only Settings does. */
+    val offeredPlaces: Boolean = false,
     /** False until the stored settings have been read. */
     val loaded: Boolean = false,
 )
@@ -77,6 +79,7 @@ class SettingsRepository(private val context: Context, scope: CoroutineScope) {
         val widgetOpacity = intPreferencesKey("widget_opacity")
         val lastBook = longPreferencesKey("last_book")
         val askedNotif = booleanPreferencesKey("asked_notif")
+        val offeredPlaces = booleanPreferencesKey("offered_places")
     }
 
     val settings: StateFlow<AppSettings> = context.dataStore.data
@@ -103,6 +106,7 @@ class SettingsRepository(private val context: Context, scope: CoroutineScope) {
                 widgetOpacity = p[Keys.widgetOpacity] ?: d.widgetOpacity,
                 lastBookId = p[Keys.lastBook] ?: d.lastBookId,
                 askedNotificationPermission = p[Keys.askedNotif] ?: d.askedNotificationPermission,
+                offeredPlaces = p[Keys.offeredPlaces] ?: d.offeredPlaces,
                 loaded = true,
             )
         }
@@ -140,4 +144,5 @@ class SettingsRepository(private val context: Context, scope: CoroutineScope) {
     suspend fun setWidgetOpacity(v: Int) = edit { it[Keys.widgetOpacity] = v }
     suspend fun setLastBookId(v: Long) = edit { it[Keys.lastBook] = v }
     suspend fun setAskedNotificationPermission() = edit { it[Keys.askedNotif] = true }
+    suspend fun setOfferedPlaces() = edit { it[Keys.offeredPlaces] = true }
 }

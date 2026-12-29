@@ -6,6 +6,7 @@ import com.donnydon.audimax.data.db.BookmarkEntity
 import com.donnydon.audimax.data.db.BookmarkKind
 import com.donnydon.audimax.data.db.ShelfBook
 import com.donnydon.audimax.data.db.ShelfEntity
+import com.donnydon.audimax.data.library.LibraryScanner
 import org.json.JSONArray
 import org.json.JSONObject
 
@@ -61,13 +62,14 @@ class Backup(private val db: AudiDatabase) {
         root.optJSONArray("shelves")?.let { a -> for (i in 0 until a.length()) shelf(a.getString(i)) }
 
         val library = db.books().all()
+        val byName = library.associate { it.id to LibraryScanner.fingerprintByName(db.files().forBook(it.id)) }
         var matched = 0
         var marksAdded = 0
         var unmatched = 0
         val saved = root.getJSONArray("books")
         for (i in 0 until saved.length()) {
             val o = saved.getJSONObject(i)
-            val book = match(o, library)
+            val book = match(o, library, byName)
             if (book == null) {
                 unmatched++
                 continue
@@ -96,8 +98,9 @@ class Backup(private val db: AudiDatabase) {
 
     companion object {
         /** The same files, or failing that the same title, author and length. */
-        internal fun match(o: JSONObject, library: List<BookEntity>): BookEntity? =
+        internal fun match(o: JSONObject, library: List<BookEntity>, byName: Map<Long, String> = emptyMap()): BookEntity? =
             library.firstOrNull { it.fingerprint == o.optString("fingerprint") }
+                ?: library.firstOrNull { byName[it.id] == o.optString("fingerprint") }
                 ?: library.firstOrNull {
                     it.title.equals(o.optString("title"), true) && it.author.equals(o.optString("author"), true) &&
                         kotlin.math.abs(it.durationMs - o.optLong("duration")) < 60_000

@@ -140,6 +140,8 @@ private fun LibrarySettings() {
     var removing by remember { mutableStateOf<FolderEntity?>(null) }
     var showUnplayable by remember { mutableStateOf(false) }
     val pickFolder = rememberFolderPicker()
+    val places by container.library.savedPlaces.collectAsStateWithLifecycle()
+    val takePlaces = rememberTakePlaces()
 
     SectionTitle("Library folders")
     folders.forEach { f ->
@@ -153,6 +155,12 @@ private fun LibrarySettings() {
         ActionRow(
             "Look for new books", if (scan.running) (if (scan.total > 0) "Reading ${scan.done} of ${scan.total} files" else "Looking…") else "Also happens when you open the app",
             onClick = { container.library.rescan() },
+        )
+    }
+    if (places.isNotEmpty()) {
+        ActionRow(
+            "Use your places from Smart AudioBook Player", "For ${Format.count(places.size, "book")} you haven't listened to here",
+            onClick = takePlaces,
         )
     }
     if (unplayable > 0) {

@@ -18,7 +18,11 @@ import com.donnydon.audimax.audio.FfmpegDataSource
 
 /** Picks the decoder for each file, and the way to seek in it. */
 @UnstableApi
-class BookMediaSourceFactory(private val context: Context) : MediaSource.Factory {
+class BookMediaSourceFactory(
+    private val context: Context,
+    /** Files at least this long are read frame by frame from the file instead of from memory. */
+    private val longFromMs: Long = 6 * 3_600_000L,
+) : MediaSource.Factory {
     private val files = DefaultDataSource.Factory(context)
 
     private val standard = ProgressiveMediaSource.Factory(
@@ -33,15 +37,28 @@ class BookMediaSourceFactory(private val context: Context) : MediaSource.Factory
             Mp3Index.of(context, uri)?.let { arrayOf(IndexedMp3Extractor(it)) } ?: createExtractors()
     })
 
+    /** Long MP4 books, whose tables would take up too much memory. Anything unusual goes the standard way. */
+    private val long = ProgressiveMediaSource.Factory(files, object : ExtractorsFactory {
+        private val standard = DefaultExtractorsFactory()
+
+        override fun createExtractors(): Array<Extractor> = standard.createExtractors()
+
+        override fun createExtractors(uri: Uri, responseHeaders: Map<String, List<String>>): Array<Extractor> =
+            LongMp4Extractor.open(context, uri)?.let { arrayOf(it) } ?: createExtractors()
+    })
+
     private val ffmpeg = ProgressiveMediaSource.Factory(
         FfmpegDataSource.Factory(context), ExtractorsFactory { arrayOf(WavExtractor()) },
     )
 
     override fun createMediaSource(mediaItem: MediaItem): MediaSource {
         val config = mediaItem.localConfiguration
+        val file = config?.tag as? PlayFile
         val factory = when {
             FfmpegDataSource.isWrapped(config?.uri) -> ffmpeg
-            (config?.tag as? PlayFile)?.vbr == true -> indexed
+            // Only MP3s are marked as having a variable bitrate.
+            file?.vbr == true -> indexed
+            file != null && file.durationMs >= longFromMs -> long
             else -> standard
         }
         return factory.createMediaSource(mediaItem)

@@ -21,9 +21,14 @@ A private audiobook player for Android. Point it at the folder where you keep yo
 - Chapters from M4B and other files, cue sheets, OverDrive markers, or one per file
 - Browse by book, author, series, narrator or your own shelves; search, sort and filter
 - Correct any detail or cover, combine files into one book or split a book. Your files are never changed
+- Move or rename your files and your place in them stays
+- Coming from Smart AudioBook Player? AudiMax finds the places it saved next to your books and carries on from there
 
 **Listening**
-- Remembers your place, speed, silence skipping and volume boost for each book
+- Remembers your place and speed for each book
+- Adjustable speed, silence skipping and a volume boost for quiet recordings
+- Books of any length: a sixty-hour file starts as fast as a short one
+- Offers the next book when you finish one in a series
 - Bookmarks with notes, for one book or all together, and shareable as text
 - Sleep timer by minutes or chapters, with a fade-out. Shake the phone to snooze it, even up to two minutes after it stopped. It marks where you fell asleep, and can start by itself at night
 - Steps back a little when you resume, further after a longer break
@@ -51,7 +56,7 @@ You need Android Studio (or its SDK) with NDK 28.2.13676358 and CMake 3.22.1.
 
 ```
 ./gradlew :app:assembleDebug          # installable test version, in app/build/outputs/apk/debug
-./gradlew :app:testDebugUnitTest      # tests for grouping and chapters
+./gradlew :app:testDebugUnitTest      # tests for everything that doesn't need a phone
 ```
 
 For a signed release, put a `keystore.properties` next to `settings.gradle.kts` with `storeFile`, `storePassword`, `keyAlias` and `keyPassword`, then run `./gradlew :app:assembleRelease`. Keep a copy of the key somewhere safe: without it you can't update an installed app.
@@ -64,6 +69,8 @@ To run the format tests, make the test audio, copy its `formats` and `long` fold
 python tools/test-audio/make_audio.py <path to ffmpeg> <output folder>
 tools/device-test.sh
 ```
+
+With more than one device connected, set `ANDROID_SERIAL` to the one to use.
 
 ## Licences
 

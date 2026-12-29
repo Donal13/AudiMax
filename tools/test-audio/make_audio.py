@@ -50,9 +50,13 @@ for name,(c,*rest) in F.items():
     extra = ['-write_xing','0'] if name=='mp3vbr.mp3' else []
     if name.endswith(('.awb',)): extra += ['-f','amr']
     jobs.append(['-i',src,'-c:a',c]+rest+extra+[fmt(name)])
+# Pictures and chapter names in tracks of their own, stored in between the sound.
+jobs.append(['-i',src,'-i',meta,'-loop','1','-framerate','1','-t','100','-i',cover,'-map','0:a','-map','2:v','-map_metadata','1','-c:a','aac','-b:a','64k','-c:v','mjpeg','-f','mp4',fmt('chapters.m4b')])
 # Two hours with a variable bitrate: the seek table in the file is only good to half a minute.
 long = os.path.join(out, 'long', 'long.mp3'); os.makedirs(os.path.dirname(long), exist_ok=True)
 jobs.append(['-stream_loop','71','-i',src,'-c:a','libmp3lame','-ar','16000','-q:a','9',long])
+# Seven hours: long enough for the reader that looks frames up in the file.
+jobs.append(['-stream_loop','251','-i',src,'-c:a','aac','-ar','8000','-b:a','8k','-f','mp4',os.path.join(out,'long','long.m4b')])
 with cf.ThreadPoolExecutor(8) as ex:
     for j, e in zip(jobs, ex.map(run, jobs)):
         if e: print(os.path.basename(j[-1]), '->', e.splitlines()[-1][:160])

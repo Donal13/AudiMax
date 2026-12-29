@@ -10,12 +10,21 @@ import com.donnydon.audimax.data.db.BookmarkEntity
 import com.donnydon.audimax.data.db.BookmarkKind
 import com.donnydon.audimax.data.db.FileEntity
 import com.donnydon.audimax.data.db.FolderEntity
+import com.donnydon.audimax.data.library.BookPlace
 import com.donnydon.audimax.data.library.LibraryScanner
+import com.donnydon.audimax.data.library.SavedPlaces
 import com.donnydon.audimax.playback.PlayFile
 import com.donnydon.audimax.playback.PlayableBook
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+import java.io.ByteArrayOutputStream
+import java.io.InputStream
 
 /** Everything the app does to the library, in terms of books rather than files. */
 class LibraryRepository(
@@ -26,10 +35,18 @@ class LibraryRepository(
 ) {
     private var scanJob: Job? = null
 
+    private val _savedPlaces = MutableStateFlow<List<BookPlace>>(emptyList())
+
+    /** Places from another audiobook app that are further on than the listener is here. */
+    val savedPlaces: StateFlow<List<BookPlace>> = _savedPlaces.asStateFlow()
+
     /** Starts a scan unless one is running. */
     fun rescan() {
         if (scanJob?.isActive == true) return
-        scanJob = scope.launch { scanner.scan() }
+        scanJob = scope.launch {
+            scanner.scan()
+            _savedPlaces.value = findSavedPlaces()
+        }
     }
 
     // ---- Folders -----------------------------------------------------------------------------
@@ -74,6 +91,46 @@ class LibraryRepository(
     }
 
     suspend fun resetProgress(bookId: Long) = db.books().resetProgress(bookId)
+
+    private suspend fun findSavedPlaces(): List<BookPlace> = withContext(Dispatchers.IO) {
+        val found = scanner.placeFiles
+        if (found.isEmpty()) return@withContext emptyList()
+        val books = db.books().all().filter { !it.hidden && !it.missing }.associateBy { it.id }
+        val byFolder = found.map { it.folderId }.distinct().associateWith { id ->
+            db.files().inFolder(id).filter { it.bookId in books }.sortedBy { it.position }
+                .map { SavedPlaces.PlacedFile(it.bookId!!, it.path, it.durationMs) }
+        }
+        found.flatMap { saved ->
+            val files = byFolder.getValue(saved.folderId)
+            if (files.none { it.isIn(saved.dir) && canTakePlace(books.getValue(it.bookId)) }) return@flatMap emptyList()
+            val place = runCatching {
+                context.contentResolver.openInputStream(saved.uri)?.use { it.readNBytesCompat(MAX_PLACE_FILE) }
+            }.getOrNull()?.let(SavedPlaces::parse) ?: return@flatMap emptyList()
+            SavedPlaces.locate(place, saved.dir, files).filter { p ->
+                val book = books.getValue(p.bookId)
+                canTakePlace(book) && (p.finished || p.positionMs > book.positionMs)
+            }
+            // A book on several discs has a place for each. The latest one counts.
+        }.sortedByDescending { it.lastPlayedAt }.distinctBy { it.bookId }
+    }
+
+    /** A few minutes of trying a book out here don't count as listening to it. */
+    private fun canTakePlace(b: BookEntity) = !b.isFinished && b.positionMs < TRIED_OUT_MS
+
+    /** Carries on where the listener was in the other app. Returns how many books that was. */
+    suspend fun takeSavedPlaces(): Int {
+        val places = findSavedPlaces()
+        for (p in places) {
+            val book = db.books().get(p.bookId) ?: continue
+            val last = p.lastPlayedAt.takeIf { it > 0 } ?: System.currentTimeMillis()
+            db.books().setPlace(
+                book.id, p.positionMs.coerceIn(0, book.durationMs), if (p.finished) last else 0,
+                maxOf(last, book.lastPlayedAt), book.speed ?: p.speed,
+            )
+        }
+        _savedPlaces.value = findSavedPlaces()
+        return places.size
+    }
 
     // ---- Bookmarks ---------------------------------------------------------------------------
 
@@ -184,5 +241,23 @@ class LibraryRepository(
             start += f.durationMs
         }
         return null
+    }
+
+    private fun InputStream.readNBytesCompat(max: Int): ByteArray {
+        val out = ByteArrayOutputStream()
+        val buffer = ByteArray(8192)
+        while (out.size() < max) {
+            val n = read(buffer)
+            if (n < 0) break
+            out.write(buffer, 0, n)
+        }
+        return out.toByteArray()
+    }
+
+    private companion object {
+        const val TRIED_OUT_MS = 5 * 60_000L
+
+        /** They are about a kilobyte; anything much bigger is something else. */
+        const val MAX_PLACE_FILE = 64 * 1024
     }
 }

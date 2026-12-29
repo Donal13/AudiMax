@@ -46,6 +46,7 @@ import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.media3.common.util.UnstableApi
 import com.donnydon.audimax.data.db.BookEntity
+import com.donnydon.audimax.data.library.Series
 import com.donnydon.audimax.playback.indexAt
 import com.donnydon.audimax.playback.titledBy
 import com.donnydon.audimax.ui.Format
@@ -101,6 +102,7 @@ fun BookScreen(id: Long) {
                 }
             }
             item {
+                if (book.isFinished) NextInSeries(book)
                 PrimaryTabRow(tab) {
                     Tab(tab == 0, { tab = 0 }, text = { Text("Chapters") }, unselectedContentColor = MaterialTheme.colorScheme.onSurfaceVariant)
                     Tab(tab == 1, { tab = 1 }, text = { Text(if (bookmarks.isEmpty()) "Bookmarks" else "Bookmarks (${bookmarks.size})") }, unselectedContentColor = MaterialTheme.colorScheme.onSurfaceVariant)
@@ -136,6 +138,15 @@ fun BookScreen(id: Long) {
             }
         }
     }
+}
+
+@UnstableApi
+@Composable
+private fun NextInSeries(book: BookEntity) {
+    val container = LocalContainer.current
+    val all by remember { container.db.books().observeAll() }.collectAsStateWithLifecycle(emptyList())
+    val next = remember(all, book) { Series.next(book, all) } ?: return
+    Column(Modifier.padding(horizontal = 12.dp).padding(bottom = 6.dp)) { BookCard(next, "Next in ${next.series}") }
 }
 
 @Composable

@@ -17,9 +17,11 @@ import androidx.test.platform.app.InstrumentationRegistry
 import com.donnydon.audimax.audio.Formats
 import com.donnydon.audimax.audio.NativeAudio
 import com.donnydon.audimax.playback.BookMediaSourceFactory
+import com.donnydon.audimax.playback.LongMp4Extractor
 import com.donnydon.audimax.playback.MediaItems
 import com.donnydon.audimax.playback.PlayFile
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Assume.assumeTrue
@@ -156,21 +158,35 @@ class FormatsTest {
 
     /** Two hours at a variable bitrate, where the file's own seek table is far too coarse. */
     @Test fun playerSeeksExactlyInALongVariableMp3() =
-        playerSeeks(files("long"), 1_234_100, 3_737_100, 7_150_100)
+        playerSeeks(files("long").filter { it.extension == "mp3" }, 1_234_100, 3_737_100, 7_150_100)
 
-    private fun playerSeeks(files: List<File>, vararg positions: Long) =
+    /** Seven hours, which the app reads frame by frame from the file. */
+    @Test fun playerSeeksExactlyInALongMp4() =
+        playerSeeks(files("long").filter { it.extension == "m4b" }.onEach(::readsFrameByFrame), 100, 12_345_100, 25_137_100, 737_100)
+
+    /** The same reader on short files, one of them with pictures and chapter names between the sound. */
+    @Test fun longMp4ReaderSeeksExactly() =
+        playerSeeks(
+            files("formats").filter { it.name in setOf("aac.m4a", "chapters.m4b") }.onEach(::readsFrameByFrame),
+            0, 37_100, 82_100, longFromMs = 0,
+        )
+
+    private fun readsFrameByFrame(f: File) =
+        assertNotNull(f.name, LongMp4Extractor.open(app, Uri.fromFile(f))?.also { it.release() })
+
+    private fun playerSeeks(files: List<File>, vararg positions: Long, longFromMs: Long? = null) =
         checkAll(files) { f, problem ->
             val probe = NativeAudio.probe(app, Uri.fromFile(f))!!
             val engine = Formats.engineFor(probe)
             val file = PlayFile(Uri.fromFile(f), 0, probe.durationMs, engine, probe.variableBitrate)
             for (ms in positions) {
-                val (hz, error) = play(file, ms)
+                val (hz, error) = play(file, ms, longFromMs?.let { BookMediaSourceFactory(app, it) } ?: BookMediaSourceFactory(app))
                 if (error != null) problem("($engine) at $ms: $error")
                 else if (abs(hz - toneAt(ms)) > tolerance(f)) problem("($engine) at $ms: $hz Hz instead of ${toneAt(ms)}")
             }
         }
 
-    private fun play(file: PlayFile, fromMs: Long): Pair<Double, String?> {
+    private fun play(file: PlayFile, fromMs: Long, sources: BookMediaSourceFactory): Pair<Double, String?> {
         val thread = HandlerThread("player").apply { start() }
         val pcm = ByteArrayOutputStream()
         var rate = 0
@@ -199,7 +215,7 @@ class FormatsTest {
         lateinit var player: ExoPlayer
         val handler = Handler(thread.looper)
         handler.post {
-            player = ExoPlayer.Builder(app, renderers).setLooper(thread.looper).setMediaSourceFactory(BookMediaSourceFactory(app)).build()
+            player = ExoPlayer.Builder(app, renderers).setLooper(thread.looper).setMediaSourceFactory(sources).build()
             player.volume = 0f
             player.addListener(object : Player.Listener {
                 override fun onPlayerError(e: PlaybackException) {

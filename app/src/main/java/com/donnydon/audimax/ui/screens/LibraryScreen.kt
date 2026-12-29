@@ -79,6 +79,7 @@ import com.donnydon.audimax.data.db.BookEntity
 import com.donnydon.audimax.data.db.ShelfEntity
 import com.donnydon.audimax.data.db.ShelfWithCount
 import com.donnydon.audimax.data.library.NaturalOrder
+import com.donnydon.audimax.data.library.Series
 import com.donnydon.audimax.data.settings.LibrarySort
 import com.donnydon.audimax.playback.matches
 import com.donnydon.audimax.ui.AskForNotifications
@@ -94,6 +95,7 @@ import com.donnydon.audimax.ui.components.ConfirmDialog
 import com.donnydon.audimax.ui.components.Cover
 import com.donnydon.audimax.ui.components.EmptyState
 import com.donnydon.audimax.ui.components.TextDialog
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 
 private enum class View(val label: String) {
@@ -158,6 +160,7 @@ fun LibraryScreen() {
     val folders by remember { container.db.folders().observe() }.collectAsStateWithLifecycle(null)
     val shelves by remember { container.db.shelves().observe() }.collectAsStateWithLifecycle(emptyList())
     val scan by container.library.scanner.state.collectAsStateWithLifecycle()
+    val places by container.library.savedPlaces.collectAsStateWithLifecycle()
 
     var view by rememberSaveable { mutableStateOf(View.BOOKS) }
     var filter by rememberSaveable { mutableStateOf(Filter.ALL) }
@@ -217,8 +220,13 @@ fun LibraryScreen() {
                                 Row(Modifier.horizontalScroll(rememberScrollState()).padding(horizontal = 10.dp), Arrangement.spacedBy(8.dp)) {
                                     Filter.entries.forEach { f -> FilterChip(f == filter, { filter = f }, { Text(f.label) }) }
                                 }
-                                val current = all.filter { it.isStarted && !it.missing }.maxByOrNull { it.lastPlayedAt }
-                                if (filter == Filter.ALL && current != null && selected.isEmpty()) ContinueCard(current)
+                                if (filter == Filter.ALL && selected.isEmpty()) {
+                                    if (places.isNotEmpty() && settings.loaded && !settings.offeredPlaces) SavedPlacesCard(places.size)
+                                    val next = remember(all) { Series.upNext(all) }
+                                    val current = all.filter { it.isStarted && !it.missing && it.id != next?.id }.maxByOrNull { it.lastPlayedAt }
+                                    next?.let { BookCard(it, "Next in ${it.series}") }
+                                    current?.let { BookCard(it, "Continue listening") }
+                                }
                             }
                         },
                         empty = if (q != null) "No books match \"$q\"" else "Nothing here",
@@ -391,9 +399,58 @@ private fun BookList(
     }
 }
 
+/** Offers, once, to carry on where the listener was in another audiobook app. */
 @UnstableApi
 @Composable
-private fun ContinueCard(book: BookEntity) {
+private fun SavedPlacesCard(books: Int) {
+    val container = LocalContainer.current
+    val snackbar = LocalSnackbar.current
+    fun answered() = container.scope.launch { container.settings.setOfferedPlaces() }
+    val take = rememberTakePlaces()
+    Card(
+        colors = CardDefaults.cardColors(MaterialTheme.colorScheme.secondaryContainer),
+        modifier = Modifier.fillMaxWidth().padding(horizontal = 8.dp, vertical = 10.dp),
+    ) {
+        Column(Modifier.padding(start = 16.dp, end = 16.dp, top = 14.dp, bottom = 6.dp)) {
+            Text("Carry on where you were?", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
+            Text(
+                "Smart AudioBook Player saved your place in ${Format.count(books, "book")}. AudiMax can start from there.",
+                Modifier.padding(top = 4.dp), style = MaterialTheme.typography.bodyMedium,
+            )
+            Row(Modifier.fillMaxWidth(), Arrangement.End) {
+                TextButton({
+                    answered()
+                    container.scope.launch(Dispatchers.Main) { snackbar.showSnackbar("You can still do this in Settings") }
+                }) { Text("Not now") }
+                TextButton({
+                    answered()
+                    take()
+                }) { Text("Use my places") }
+            }
+        }
+    }
+}
+
+/** Takes over the places another app saved, and says how many there were. */
+@UnstableApi
+@Composable
+fun rememberTakePlaces(): () -> Unit {
+    val container = LocalContainer.current
+    val snackbar = LocalSnackbar.current
+    return {
+        // Not tied to the screen: the card that started this goes away at once.
+        container.scope.launch(Dispatchers.Main) {
+            container.library.savedPlaces.value.forEach { container.player.closeBook(it.bookId) }
+            val books = container.library.takeSavedPlaces()
+            snackbar.showSnackbar("Found your place in ${Format.count(books, "book")}")
+        }
+    }
+}
+
+/** One book to go on with. */
+@UnstableApi
+@Composable
+fun BookCard(book: BookEntity, label: String) {
     val container = LocalContainer.current
     val nav = LocalNav.current
     val now by container.nowPlaying.state.collectAsStateWithLifecycle()
@@ -406,13 +463,13 @@ private fun ContinueCard(book: BookEntity) {
         Row(Modifier.padding(12.dp), verticalAlignment = Alignment.CenterVertically) {
             Cover(book.coverPath, book.title, Modifier.size(84.dp))
             Column(Modifier.weight(1f).padding(horizontal = 14.dp)) {
-                Text("Continue listening", style = MaterialTheme.typography.labelMedium)
+                Text(label, style = MaterialTheme.typography.labelMedium, maxLines = 1, overflow = TextOverflow.Ellipsis)
                 Text(
                     book.title, style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold,
                     maxLines = 2, overflow = TextOverflow.Ellipsis,
                 )
-                Text("${Format.length(book.remainingMs)} left", style = MaterialTheme.typography.bodySmall)
-                LinearProgressIndicator(
+                Text(Format.length(book.remainingMs) + if (book.isStarted) " left" else "", style = MaterialTheme.typography.bodySmall)
+                if (book.isStarted) LinearProgressIndicator(
                     progress = { book.progress }, drawStopIndicator = {}, gapSize = 0.dp,
                     trackColor = MaterialTheme.colorScheme.onPrimaryContainer.copy(alpha = 0.18f),
                     modifier = Modifier.padding(top = 8.dp).fillMaxWidth().height(5.dp).clip(CircleShape),
