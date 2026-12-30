@@ -12,23 +12,21 @@ import android.graphics.RectF
 import android.graphics.Shader
 import android.os.Build
 import androidx.core.graphics.ColorUtils
-import androidx.core.graphics.blue
 import androidx.core.graphics.createBitmap
-import androidx.core.graphics.green
-import androidx.core.graphics.red
 import androidx.core.graphics.scale
 import com.donnydon.audimax.ui.components.mainColor
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import kotlin.math.roundToInt
+import kotlin.math.sqrt
 
 /** A cover made ready to put white text and buttons on. */
 internal class WidgetBackdrop private constructor(
     val path: String,
-    private val sharp: Bitmap,
-    /** For small widgets, where the title would run right across the words most covers have on them. */
-    private val blurred: Bitmap,
-    /** A very dark tone of the cover's main colour, to darken it with. */
+    private val art: Bitmap,
+    /** The cover's main colour, dark enough for white text and buttons. */
+    val panel: Int,
+    /** A very dark tone of it, to darken the cover with. */
     val shade: Int,
     /** From 0 (black) to 1 (white), on average. */
     private val brightness: Float,
@@ -40,11 +38,14 @@ internal class WidgetBackdrop private constructor(
 
         const val CORNER_DP = 24
 
-        /** Of the picture sent to the home screen, which limits how much memory widgets may use. */
-        private const val MAX_PX = 720
-        private const val BLURRED_PX = 120
-        private const val BLUR_RADIUS = 5
-        private const val BLUR_PASSES = 3
+        /** Of white on the panel. Its small text is slightly see-through and needs some to spare. */
+        private const val PANEL_CONTRAST = 6.0
+
+        /** Shortest side of the cover. */
+        private const val COVER_PX = 720
+
+        /** Android limits how much memory a widget's pictures may use, by the size of the screen. */
+        private const val MAX_SCREENS = 0.5f
 
         /** The last one, as the widget is redrawn often and the book rarely changes. */
         @Volatile private var last: WidgetBackdrop? = null
@@ -52,17 +53,20 @@ internal class WidgetBackdrop private constructor(
         suspend fun load(path: String?): WidgetBackdrop? {
             if (path == null) return null
             last?.takeIf { it.path == path }?.let { return it }
-            val sharp = WidgetArt.load(path, MAX_PX) ?: return null
+            val art = WidgetArt.load(path, COVER_PX) ?: return null
             return withContext(Dispatchers.Default) {
-                val pixels = blur(sharp)
-                WidgetBackdrop(
-                    path = path,
-                    sharp = sharp,
-                    blurred = Bitmap.createBitmap(pixels, BLURRED_PX, BLURRED_PX, Bitmap.Config.ARGB_8888),
-                    shade = mainColor(sharp)?.let(::darken) ?: Color.BLACK,
-                    brightness = pixels.map { Color.luminance(it) }.average().toFloat(),
-                ).also { last = it }
+                val main = mainColor(art) ?: Color.DKGRAY
+                WidgetBackdrop(path, art, panelOf(main), darken(main), brightnessOf(art)).also { last = it }
             }
+        }
+
+        private fun panelOf(color: Int): Int {
+            val hsl = FloatArray(3)
+            ColorUtils.colorToHSL(color, hsl)
+            hsl[1] = hsl[1].coerceAtMost(0.65f)
+            hsl[2] = hsl[2].coerceIn(0.15f, 0.5f)
+            while (ColorUtils.calculateContrast(Color.WHITE, ColorUtils.HSLToColor(hsl)) < PANEL_CONTRAST) hsl[2] -= 0.01f
+            return ColorUtils.HSLToColor(hsl)
         }
 
         private fun darken(color: Int): Int {
@@ -73,73 +77,35 @@ internal class WidgetBackdrop private constructor(
             return ColorUtils.HSLToColor(hsl)
         }
 
-        /** The cover at [BLURRED_PX] square, blurred. Stretching it over the widget smooths it further. */
-        private fun blur(bitmap: Bitmap): IntArray {
-            var pixels = IntArray(BLURRED_PX * BLURRED_PX)
-            // The middle square, or a tall cover would come out squashed.
-            val side = minOf(bitmap.width, bitmap.height)
-            Bitmap.createBitmap(bitmap, (bitmap.width - side) / 2, (bitmap.height - side) / 2, side, side)
-                .scale(BLURRED_PX, BLURRED_PX)
-                .getPixels(pixels, 0, BLURRED_PX, 0, 0, BLURRED_PX, BLURRED_PX)
-            repeat(BLUR_PASSES) { pixels = blurRows(blurRows(pixels)) }
-            return pixels
-        }
-
-        /** Averages each pixel with its neighbours in the row, and turns rows into columns for the next time. */
-        private fun blurRows(from: IntArray): IntArray {
-            val to = IntArray(from.size)
-            val count = 2 * BLUR_RADIUS + 1
-            for (y in 0 until BLURRED_PX) for (x in 0 until BLURRED_PX) {
-                var r = 0
-                var g = 0
-                var b = 0
-                for (i in x - BLUR_RADIUS..x + BLUR_RADIUS) {
-                    val c = from[y * BLURRED_PX + i.coerceIn(0, BLURRED_PX - 1)]
-                    r += c.red
-                    g += c.green
-                    b += c.blue
-                }
-                to[x * BLURRED_PX + y] = Color.rgb(r / count, g / count, b / count)
-            }
-            return to
+        private fun brightnessOf(art: Bitmap): Float {
+            val side = 48
+            val pixels = IntArray(side * side)
+            art.scale(side, side).getPixels(pixels, 0, side, 0, 0, side, side)
+            return pixels.map { Color.luminance(it) }.average().toFloat()
         }
 
         /**
-         * The whole background of a widget of this size in dp: the cover, darkened enough to read
-         * white text on (more for a bright one), or a gradient of AudiMax's own colour. It is one
-         * picture so the listener's transparency applies evenly, and so it can bring its own round
-         * corners before Android 12. On a card, the cover is clear for [clear] dp from the top.
+         * The whole background of a widget of this size in dp: the cover behind the text, darkened
+         * enough to read it (more for a bright one), and its main colour behind the buttons. Without
+         * a cover, AudiMax's own colour; without a book ([plan] is null) all of it. It is one picture so the listener's transparency applies
+         * evenly, and so it can bring its own round corners before Android 12.
          */
-        fun draw(
-            context: Context,
-            cover: WidgetBackdrop?,
-            layout: PlayerWidgetLayout,
-            width: Float,
-            height: Float,
-            clear: Float,
-        ): Bitmap {
-            val scale = minOf(context.resources.displayMetrics.density, MAX_PX / maxOf(width, height))
+        fun draw(context: Context, cover: WidgetBackdrop?, plan: PlayerWidgetPlan?, width: Float, height: Float): Bitmap {
+            val screen = context.resources.displayMetrics
+            val most = sqrt(MAX_SCREENS * screen.widthPixels * screen.heightPixels / (width * height))
+            val scale = minOf(screen.density, most)
             val w = (width * scale).roundToInt().coerceAtLeast(1)
             val h = (height * scale).roundToInt().coerceAtLeast(1)
             val bitmap = createBitmap(w, h)
             val canvas = Canvas(bitmap)
-            if (cover == null) {
-                val own = LinearGradient(0f, 0f, w.toFloat(), h.toFloat(), OWN_COLOR, OWN_SHADE, Shader.TileMode.CLAMP)
-                canvas.drawPaint(Paint().apply { shader = own })
+            canvas.drawColor(cover?.panel ?: OWN_COLOR)
+            val right = plan?.let { (it.pictureWidth * scale).roundToInt() } ?: w
+            val bottom = plan?.let { (it.pictureHeight * scale).roundToInt() } ?: h
+            if (cover == null || plan == null) {
+                val own = LinearGradient(0f, 0f, right.toFloat(), bottom.toFloat(), OWN_COLOR, OWN_SHADE, Shader.TileMode.CLAMP)
+                canvas.drawRect(0f, 0f, right.toFloat(), bottom.toFloat(), Paint().apply { shader = own })
             } else {
-                val small = layout == PlayerWidgetLayout.ROW || layout == PlayerWidgetLayout.STACK
-                val art = if (small) cover.blurred else cover.sharp
-                canvas.drawBitmap(art, middleOf(art, w, h), Rect(0, 0, w, h), Paint(Paint.FILTER_BITMAP_FLAG))
-                val dim = when (layout) {
-                    PlayerWidgetLayout.BUTTON -> 0.3f * cover.brightness
-                    PlayerWidgetLayout.TOWER -> 0.5f + 0.2f * cover.brightness
-                    PlayerWidgetLayout.CARD -> 0.15f * cover.brightness
-                    else -> 0.4f + 0.36f * cover.brightness
-                }
-                canvas.drawColor(cover.shadeAt(dim))
-                if (layout == PlayerWidgetLayout.CARD) {
-                    canvas.drawPaint(Paint().apply { shader = cover.fade(h.toFloat(), clear / height) })
-                }
+                cover.drawPicture(canvas, Rect(0, 0, right, bottom), plan)
             }
             return if (Build.VERSION.SDK_INT < Build.VERSION_CODES.S) rounded(bitmap, CORNER_DP * scale) else bitmap
         }
@@ -162,16 +128,27 @@ internal class WidgetBackdrop private constructor(
         }
     }
 
-    private fun shadeAt(alpha: Float): Int = ColorUtils.setAlphaComponent(shade, (alpha * 255).roundToInt())
-
-    /** Clear at the top and nearly solid behind the text and buttons, which start at [textTop] (0 to 1). */
-    private fun fade(height: Float, textTop: Float): Shader {
-        val top = textTop.coerceIn(0.02f, 0.9f)
-        return LinearGradient(
-            0f, 0f, 0f, height,
-            intArrayOf(shadeAt(0f), shadeAt(0.1f), shadeAt(0.72f), shadeAt(0.88f), shadeAt(0.96f)),
-            floatArrayOf(0f, top * 0.45f, top, top + (1 - top) * 0.35f, 1f),
-            Shader.TileMode.CLAMP,
-        )
+    private fun drawPicture(canvas: Canvas, picture: Rect, plan: PlayerWidgetPlan) {
+        canvas.drawBitmap(art, middleOf(art, picture.width(), picture.height()), picture, Paint(Paint.FILTER_BITMAP_FLAG))
+        val dim = when (plan.layout) {
+            PlayerWidgetLayout.BUTTON -> 0.3f * brightness
+            PlayerWidgetLayout.TOWER -> 0f
+            PlayerWidgetLayout.CARD -> 0.15f * brightness
+            // The text covers all of it.
+            else -> 0.55f + 0.25f * brightness
+        }
+        canvas.drawRect(picture, Paint().apply { color = shadeAt(dim) })
+        if (plan.layout == PlayerWidgetLayout.CARD) {
+            // Clear at the top and dark behind the text.
+            val text = (plan.textTop / plan.pictureHeight).coerceIn(0.02f, 0.95f)
+            val fade = LinearGradient(
+                0f, 0f, 0f, picture.bottom.toFloat(),
+                intArrayOf(shadeAt(0f), shadeAt(0.1f), shadeAt(0.62f), shadeAt(0.82f)),
+                floatArrayOf(0f, text * 0.45f, text, 1f), Shader.TileMode.CLAMP,
+            )
+            canvas.drawRect(picture, Paint().apply { shader = fade })
+        }
     }
+
+    private fun shadeAt(alpha: Float): Int = ColorUtils.setAlphaComponent(shade, (alpha * 255).roundToInt())
 }

@@ -17,6 +17,7 @@ import androidx.glance.Image
 import androidx.glance.ImageProvider
 import androidx.glance.LocalContext
 import androidx.glance.LocalSize
+import androidx.glance.action.Action
 import androidx.glance.action.actionParametersOf
 import androidx.glance.action.clickable
 import androidx.glance.appwidget.GlanceAppWidget
@@ -35,6 +36,7 @@ import androidx.glance.layout.Column
 import androidx.glance.layout.ContentScale
 import androidx.glance.layout.Row
 import androidx.glance.layout.Spacer
+import androidx.glance.layout.fillMaxHeight
 import androidx.glance.layout.fillMaxSize
 import androidx.glance.layout.fillMaxWidth
 import androidx.glance.layout.height
@@ -44,6 +46,7 @@ import androidx.glance.layout.width
 import androidx.glance.text.TextAlign
 import androidx.glance.unit.ColorProvider
 import androidx.media3.common.util.UnstableApi
+import androidx.media3.session.R as SessionR
 import com.donnydon.audimax.AppContainer
 import com.donnydon.audimax.R
 import com.donnydon.audimax.data.db.BookEntity
@@ -87,7 +90,7 @@ private class WidgetModel(
 }
 
 /**
- * The player on the home screen, on top of the book's cover. It grows from a play button to a full
+ * The player on the home screen: the text on the book's cover, the buttons on its main colour. It grows from a play button to a full
  * player with chapter controls, bookmark, sleep timer and speed, and at its tallest your other
  * open books.
  */
@@ -168,9 +171,10 @@ class PlayerWidget : GlanceAppWidget() {
 private fun Content(m: WidgetModel) {
     val context = LocalContext.current
     val size = LocalSize.current
-    val layout = PlayerWidgetLayout.of(size.width.value, size.height.value)
     val fontScale = context.resources.configuration.fontScale
-    val card = CardPlan(size.width.value, size.height.value, fontScale, m.book?.title.orEmpty(), m.others.isNotEmpty())
+    val width = size.width.value
+    val height = size.height.value
+    val plan = m.book?.let { PlayerWidgetPlan(width, height, fontScale, it.title, m.showsChapter, m.others.isNotEmpty()) }
     val open = actionStartActivity(
         if (m.book != null) MainActivity.playerIntentFor(context) else MainActivity.libraryIntent(context)
     )
@@ -179,25 +183,21 @@ private fun Content(m: WidgetModel) {
         contentAlignment = Alignment.Center,
     ) {
         if (m.opacity > 0) {
-            val picture = remember(m.cover, layout, size, card.clear) {
-                WidgetBackdrop.draw(context, m.cover, layout, size.width.value, size.height.value, card.clear + CardPlan.TOP)
+            val picture = remember(m.cover, size, plan?.pictureWidth, plan?.pictureHeight, plan?.textTop) {
+                WidgetBackdrop.draw(context, m.cover, plan, width, height)
             }
             Image(
                 ImageProvider(picture), contentDescription = null, alpha = m.opacity / 100f,
                 contentScale = ContentScale.FillBounds, modifier = GlanceModifier.fillMaxSize(),
             )
         }
-        when {
-            m.book == null -> NoBook(layout)
-            layout == PlayerWidgetLayout.BUTTON -> PlayButton(m, 44.dp)
-            layout == PlayerWidgetLayout.TOWER -> Column(horizontalAlignment = Alignment.CenterHorizontally) {
-                BackButton(m, 48.dp)
-                PlayButton(m, 48.dp)
-                ForwardButton(m, 48.dp)
-            }
-            layout == PlayerWidgetLayout.ROW -> OneRow(m)
-            layout == PlayerWidgetLayout.STACK -> Stack(m)
-            else -> Card(m, card)
+        when (plan?.layout) {
+            null -> NoBook(PlayerWidgetLayout.of(width, height))
+            PlayerWidgetLayout.BUTTON -> PlayButton(m, plan.play.dp)
+            PlayerWidgetLayout.TOWER -> Tower(m, plan)
+            PlayerWidgetLayout.ROW -> OneRow(m, plan)
+            PlayerWidgetLayout.STACK -> Stack(m, plan)
+            PlayerWidgetLayout.CARD -> Card(m, plan)
         }
     }
 }
@@ -220,86 +220,89 @@ private fun NoBook(layout: PlayerWidgetLayout) {
     }
 }
 
-/** The title with the buttons next to it. */
 @UnstableApi
 @Composable
-private fun OneRow(m: WidgetModel) {
-    val size = LocalSize.current
-    val fontScale = LocalContext.current.resources.configuration.fontScale
-    Row(modifier = GlanceModifier.fillMaxSize().padding(horizontal = 6.dp), verticalAlignment = Alignment.CenterVertically) {
-        Column(GlanceModifier.defaultWeight().padding(start = 10.dp, end = 4.dp)) {
-            Title(m, 14, maxLines = 1)
-            if (size.height >= 38.dp * fontScale) Label(details(m, withTimeLeft = true), color = SOFT_WHITE)
+private fun Tower(m: WidgetModel, plan: PlayerWidgetPlan) = Column(
+    modifier = GlanceModifier.fillMaxSize().padding(bottom = 3.dp),
+    horizontalAlignment = Alignment.CenterHorizontally, verticalAlignment = Alignment.Bottom,
+) {
+    BackButton(m, plan.button.dp)
+    PlayButton(m, plan.play.dp)
+    ForwardButton(m, plan.button.dp)
+}
+
+/** The text with the buttons next to it. */
+@UnstableApi
+@Composable
+private fun OneRow(m: WidgetModel, plan: PlayerWidgetPlan) {
+    val wide = LocalSize.current.width >= 300.dp
+    Row(modifier = GlanceModifier.fillMaxSize(), verticalAlignment = Alignment.CenterVertically) {
+        Column(GlanceModifier.defaultWeight().padding(start = 14.dp, end = 4.dp)) {
+            Title(m, plan)
+            if (plan.showDetails) Label(details(m, withTimeLeft = wide), color = SOFT_WHITE)
         }
-        val chapters = m.showsChapter && size.width >= 400.dp
-        Controls(m, if (chapters) 206.dp else 124.dp, 40.dp, chapters)
+        Box(
+            modifier = GlanceModifier.fillMaxHeight().padding(horizontal = PlayerWidgetPlan.PANEL_SIDE.dp)
+                .padding(bottom = if (plan.chaptersBelow) (PlayerWidgetPlan.LINE - 3).dp else 0.dp),
+            contentAlignment = Alignment.Center,
+        ) { Controls(m, plan) }
     }
     ProgressLine(m)
 }
 
-/** The title with the buttons below it. */
+/** The text with the buttons below it. */
 @UnstableApi
 @Composable
-private fun Stack(m: WidgetModel) {
-    val size = LocalSize.current
-    val fontScale = LocalContext.current.resources.configuration.fontScale
-    // The buttons get what the text leaves; the second line is only there if they keep a good size.
-    val room = size.height - 17.dp - 19.dp * fontScale
-    val second = room - 16.dp * fontScale >= 40.dp
-    val button = (if (second) room - 16.dp * fontScale else room).coerceIn(26.dp, 46.dp)
-    Column(
-        modifier = GlanceModifier.fillMaxSize().padding(horizontal = 12.dp).padding(bottom = 4.dp),
-        horizontalAlignment = Alignment.CenterHorizontally, verticalAlignment = Alignment.CenterVertically,
-    ) {
-        Title(m, 14, maxLines = 1, align = TextAlign.Center)
-        if (second) Label(details(m, withTimeLeft = size.width >= 260.dp), color = SOFT_WHITE, align = TextAlign.Center)
-        Spacer(GlanceModifier.height(3.dp))
-        Controls(m, size.width - 24.dp, button, chapters = m.showsChapter && size.width >= 230.dp)
-    }
-    ProgressLine(m)
-}
-
-/** The cover in full view, with everything else at the bottom. */
-@UnstableApi
-@Composable
-private fun Card(m: WidgetModel, plan: CardPlan) {
-    val context = LocalContext.current
-    val size = LocalSize.current
-    Column(
-        modifier = GlanceModifier.fillMaxSize().padding(horizontal = CardPlan.SIDE.dp).padding(bottom = CardPlan.BOTTOM.dp),
-        verticalAlignment = Alignment.Bottom,
-    ) {
-        Title(m, 16, plan.titleLines)
-        if (plan.showDetails) {
-            val left = timeLeft(context, m)
-            Label(if (m.book!!.author.isEmpty()) left else "$left · ${m.book.author}", color = SOFT_WHITE)
-        }
-        Spacer(GlanceModifier.height(6.dp))
-        Progress(m, 4.dp)
-        if (plan.showTimes) {
-            Row(modifier = GlanceModifier.fillMaxWidth().padding(top = 2.dp), verticalAlignment = Alignment.CenterVertically) {
-                Label(Format.clock(m.playedMs), color = SOFT_WHITE)
-                Label(
-                    if (m.showsChapter) m.chapter!!.title else "", color = SOFT_WHITE, align = TextAlign.Center,
-                    modifier = GlanceModifier.defaultWeight().padding(horizontal = 8.dp),
-                )
-                Label("-" + Format.clock(m.leftMs), color = SOFT_WHITE)
-            }
-        }
-        Row(
-            modifier = GlanceModifier.fillMaxWidth().height(CardPlan.BUTTONS.dp),
+private fun Stack(m: WidgetModel, plan: PlayerWidgetPlan) {
+    Column(modifier = GlanceModifier.fillMaxSize(), horizontalAlignment = Alignment.CenterHorizontally) {
+        Column(
+            modifier = GlanceModifier.fillMaxWidth().height(plan.pictureHeight.dp).padding(horizontal = PlayerWidgetPlan.SIDE.dp),
             horizontalAlignment = Alignment.CenterHorizontally, verticalAlignment = Alignment.CenterVertically,
         ) {
-            Controls(m, size.width - (2 * CardPlan.SIDE).dp, 46.dp, chapters = m.showsChapter && size.width >= 230.dp)
+            Title(m, plan, TextAlign.Center)
+            if (plan.showDetails) Label(details(m, withTimeLeft = false), color = SOFT_WHITE, align = TextAlign.Center)
         }
-        if (plan.showTools) Tools(m)
-        if (plan.showOthers) Others(m)
+        Spacer(GlanceModifier.height(2.dp))
+        Controls(m, plan)
+    }
+    ProgressLine(m)
+}
+
+/** The text at the bottom of the cover, with everything else below it. */
+@UnstableApi
+@Composable
+private fun Card(m: WidgetModel, plan: PlayerWidgetPlan) {
+    Column(modifier = GlanceModifier.fillMaxSize()) {
+        Column(
+            modifier = GlanceModifier.fillMaxWidth().height(plan.pictureHeight.dp)
+                .padding(horizontal = PlayerWidgetPlan.SIDE.dp).padding(bottom = PlayerWidgetPlan.TEXT_BOTTOM.dp),
+            verticalAlignment = Alignment.Bottom,
+        ) {
+            Title(m, plan)
+            if (plan.showAuthor && m.book!!.author.isNotEmpty()) Label(m.book.author, color = SOFT_WHITE)
+            if (plan.showDetails) Label(details(m, withTimeLeft = true), color = SOFT_WHITE)
+        }
+        Column(modifier = GlanceModifier.fillMaxWidth().padding(horizontal = PlayerWidgetPlan.SIDE.dp)) {
+            Box(modifier = GlanceModifier.fillMaxWidth().height(PlayerWidgetPlan.BAR.dp).padding(top = 6.dp)) { Progress(m, 4.dp) }
+            Row(
+                modifier = GlanceModifier.fillMaxWidth(),
+                horizontalAlignment = Alignment.CenterHorizontally, verticalAlignment = Alignment.CenterVertically,
+            ) {
+                if (plan.showTimes) Label(Format.clock(m.playedMs), color = SOFT_WHITE, modifier = GlanceModifier.defaultWeight())
+                Controls(m, plan)
+                if (plan.showTimes) {
+                    Label("-" + Format.clock(m.leftMs), color = SOFT_WHITE, align = TextAlign.End, modifier = GlanceModifier.defaultWeight())
+                }
+            }
+            if (plan.showTools) Tools(m)
+            if (plan.showOthers) Others(m)
+        }
     }
 }
 
 @Composable
-private fun Title(m: WidgetModel, size: Int, maxLines: Int, align: TextAlign = TextAlign.Start) =
-    Label(m.book!!.title, size, bold = true, maxLines = maxLines, color = WHITE, align = align)
+private fun Title(m: WidgetModel, plan: PlayerWidgetPlan, align: TextAlign = TextAlign.Start) =
+    Label(m.book!!.title, plan.titleSize, bold = true, maxLines = plan.titleLines, color = WHITE, align = align)
 
 private fun timeLeft(context: Context, m: WidgetModel): String =
     context.getString(R.string.time_left, Format.length(((m.duration - m.positionMs) / m.speed).toLong()))
@@ -328,31 +331,45 @@ private fun ProgressLine(m: WidgetModel) {
     ) { Progress(m, 3.dp) }
 }
 
-/** Skip back, play and skip forward, with the chapter buttons around them if asked. Fills [width] at most. */
+/** Skip back, play and skip forward, with the chapter buttons below the skip buttons or around them. */
 @UnstableApi
 @Composable
-private fun Controls(m: WidgetModel, width: Dp, size: Dp, chapters: Boolean) {
-    val context = LocalContext.current
-    val besidePlay = if (chapters) 4 else 2
-    val button = ((width - 2.dp - size) / besidePlay).coerceAtMost(size)
-    // Each part is rounded to whole pixels, hence the 2 dp to spare.
-    val gap = ((width - 2.dp - size - button * besidePlay) / besidePlay).coerceIn(0.dp, 12.dp)
+private fun Controls(m: WidgetModel, plan: PlayerWidgetPlan) {
+    val button = plan.button.dp
     Row(verticalAlignment = Alignment.CenterVertically) {
-        if (chapters) {
-            IconButton(R.drawable.ic_widget_previous, context.getString(R.string.previous_chapter), command(WidgetCommand.PREVIOUS), button, tint = WHITE)
-            Spacer(GlanceModifier.width(gap))
+        if (plan.chaptersBeside) {
+            PreviousButton(button)
+            Spacer(GlanceModifier.width(plan.gap.dp))
         }
-        BackButton(m, button)
-        Spacer(GlanceModifier.width(gap))
-        PlayButton(m, size)
-        Spacer(GlanceModifier.width(gap))
-        ForwardButton(m, button)
-        if (chapters) {
-            Spacer(GlanceModifier.width(gap))
-            IconButton(R.drawable.ic_widget_next, context.getString(R.string.next_chapter), command(WidgetCommand.NEXT), button, tint = WHITE)
+        Column {
+            BackButton(m, button)
+            if (plan.chaptersBelow) PreviousButton(button)
+        }
+        Spacer(GlanceModifier.width(plan.gap.dp))
+        PlayButton(m, plan.play.dp)
+        Spacer(GlanceModifier.width(plan.gap.dp))
+        Column {
+            ForwardButton(m, button)
+            if (plan.chaptersBelow) NextButton(button)
+        }
+        if (plan.chaptersBeside) {
+            Spacer(GlanceModifier.width(plan.gap.dp))
+            NextButton(button)
         }
     }
 }
+
+@UnstableApi
+@Composable
+private fun PreviousButton(size: Dp) = IconButton(
+    R.drawable.ic_widget_previous, LocalContext.current.getString(R.string.previous_chapter), command(WidgetCommand.PREVIOUS), size, tint = WHITE,
+)
+
+@UnstableApi
+@Composable
+private fun NextButton(size: Dp) = IconButton(
+    R.drawable.ic_widget_next, LocalContext.current.getString(R.string.next_chapter), command(WidgetCommand.NEXT), size, tint = WHITE,
+)
 
 @UnstableApi
 @Composable
@@ -366,16 +383,36 @@ private fun PlayButton(m: WidgetModel, size: Dp) = IconButton(
 @UnstableApi
 @Composable
 private fun BackButton(m: WidgetModel, size: Dp) {
+    val icon = when (m.skipBack) {
+        5 -> SessionR.drawable.media3_icon_skip_back_5
+        10 -> SessionR.drawable.media3_icon_skip_back_10
+        15 -> SessionR.drawable.media3_icon_skip_back_15
+        30 -> SessionR.drawable.media3_icon_skip_back_30
+        else -> null
+    }
     val label = LocalContext.current.getString(R.string.skip_back_seconds, m.skipBack)
-    IconButton(R.drawable.ic_widget_back, label, command(WidgetCommand.BACK), size, minOf(size, 30.dp), tint = WHITE, text = "${m.skipBack}")
+    SkipButton(icon, R.drawable.ic_widget_back, m.skipBack, label, command(WidgetCommand.BACK), size)
 }
 
 @UnstableApi
 @Composable
 private fun ForwardButton(m: WidgetModel, size: Dp) {
+    val icon = when (m.skipForward) {
+        5 -> SessionR.drawable.media3_icon_skip_forward_5
+        10 -> SessionR.drawable.media3_icon_skip_forward_10
+        15 -> SessionR.drawable.media3_icon_skip_forward_15
+        30 -> SessionR.drawable.media3_icon_skip_forward_30
+        else -> null
+    }
     val label = LocalContext.current.getString(R.string.skip_forward_seconds, m.skipForward)
-    IconButton(R.drawable.ic_widget_forward, label, command(WidgetCommand.FORWARD), size, minOf(size, 30.dp), tint = WHITE, text = "${m.skipForward}")
+    SkipButton(icon, R.drawable.ic_widget_forward, m.skipForward, label, command(WidgetCommand.FORWARD), size)
 }
+
+/** With the notification's [icon] for this number of seconds, or [plain] with the number written on it if it has none. */
+@Composable
+private fun SkipButton(icon: Int?, plain: Int, seconds: Int, label: String, action: Action, size: Dp) = IconButton(
+    icon ?: plain, label, action, size, minOf(size, 28.dp), tint = WHITE, text = if (icon == null) "$seconds" else null,
+)
 
 @UnstableApi
 @Composable
@@ -432,7 +469,7 @@ private fun Tool(
 @UnstableApi
 @Composable
 private fun Others(m: WidgetModel) {
-    val fits = ((LocalSize.current.width - (2 * CardPlan.SIDE).dp + 8.dp) / 66.dp).toInt().coerceIn(1, 5)
+    val fits = ((LocalSize.current.width - (2 * PlayerWidgetPlan.SIDE).dp + 8.dp) / 66.dp).toInt().coerceIn(1, 5)
     Row(modifier = GlanceModifier.fillMaxWidth().padding(top = 10.dp)) {
         m.others.take(fits).forEach { b ->
             val play = actionRunCallback<PlayBookAction>(actionParametersOf(PlayBookAction.BOOK_ID to b.id))

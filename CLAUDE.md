@@ -6,7 +6,7 @@ Private, Android-only audiobook player (Kotlin, Jetpack Compose, Media3, FFmpeg)
 - `audio/`: `NativeAudio` (JNI: probe, cover, PCM decoder, MP3 index), `Formats` (which engine plays what), `FfmpegDataSource`.
 - `data/`: Room (`db/`), settings (DataStore), `LibraryRepository`, `Backup` (JSON). `data/library/`: `LibraryScanner` (SAF folders to books), and in plain Kotlin with unit tests `Grouping` (files to books), `Tags`, `Chapters`, `Series` (what to offer next) and `SavedPlaces` (Smart AudioBook Player's `position.sabp.dat`, read by `JavaStream`).
 - `playback/`: `PlaybackService` (MediaLibraryService: notification, headset, Android Auto, history), `BookPlayer`, `PlayerConnection` (the UI's hold on the service), `NowPlaying` (in-process state for UI and widgets), `SleepTimer`, `IndexedMp3Extractor`, `LongMp4Extractor` with `Mp4Index`.
-- `widget/`: Glance widgets. `PlayerWidget` sits on top of the book's cover: `PlayerWidgetLayout` picks a layout by size, `CardPlan` what fits on a large one, `WidgetBackdrop` draws the background. `ui/`: Compose screens; `AppUi.kt` has navigation.
+- `widget/`: Glance widgets. `PlayerWidgetPlan` decides what goes where at a size (`PlayerWidgetLayout`), `WidgetBackdrop` draws the background. `ui/`: Compose screens; `AppUi.kt` has navigation.
 - `app/src/main/cpp/`: `audimax.cpp`, `mp3index.cpp`, and prebuilt FFmpeg static libraries per ABI.
 
 ## Design decisions
@@ -20,7 +20,8 @@ Private, Android-only audiobook player (Kotlin, Jetpack Compose, Media3, FFmpeg)
 - `SleepTimer.cancel()` is the listener turning it off, which keeps it from starting by itself that night; `stop()` is for everything else.
 - Widget actions connect a MediaController and keep it for 3 seconds, or Android stops the service before it reaches the foreground. Taps are handled one at a time, so an action must return at once: `WidgetCommands.run` releases the controller later, in the app's scope.
 - Widget buttons also work after Android closed the app: they load the last book first and leave it paused. The sleep timer is the exception and starts playing, because it ends with the player.
-- The player widget's background (cover, shade and fade) is one picture per size. The transparency setting then applies to it evenly and never to text or buttons, and it can have round corners before Android 12. Text is white, on a dark tone of `mainColor`, which the player screen uses too. One-row sizes use a blurred cover, because the words on most covers clash with the title.
+- The player widget looks like PodMax's: text on the left or on top, skip buttons around play, and the chapter buttons below those. The cover is only behind the text; the buttons are on its `mainColor` (the player screen uses it too), darkened until white is readable.
+- The widget's background is one picture per size. The transparency setting then applies to it evenly and never to text or buttons, and it can have round corners before Android 12.
 - The player widget loads its book and cover before `provideContent`, or it would flash empty at every update.
 - Widgets redraw on player events and when the app is left (`MainActivity.onStop`), not on every settings change.
 
