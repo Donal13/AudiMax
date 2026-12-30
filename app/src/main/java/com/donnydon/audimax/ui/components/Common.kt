@@ -1,5 +1,6 @@
 package com.donnydon.audimax.ui.components
 
+import android.graphics.Bitmap
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -42,6 +43,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.palette.graphics.Palette
 import coil3.compose.AsyncImage
 import com.donnydon.audimax.ui.LocalNav
 import java.io.File
@@ -75,6 +77,10 @@ fun Cover(path: String?, title: String, modifier: Modifier = Modifier, corner: D
         }
     }
 }
+
+/** A cover's main colour, preferably a lively one. */
+fun mainColor(cover: Bitmap): Int? =
+    Palette.from(cover).generate().let { it.vibrantSwatch ?: it.dominantSwatch }?.rgb
 
 @Composable
 fun BackButton() {

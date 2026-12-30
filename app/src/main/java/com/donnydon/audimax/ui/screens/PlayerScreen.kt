@@ -64,7 +64,6 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.media3.common.util.UnstableApi
-import androidx.palette.graphics.Palette
 import com.donnydon.audimax.data.db.BookmarkEntity
 import com.donnydon.audimax.playback.NowPlayingState
 import com.donnydon.audimax.playback.PlayableBook
@@ -77,6 +76,7 @@ import com.donnydon.audimax.ui.Routes
 import com.donnydon.audimax.ui.components.Cover
 import com.donnydon.audimax.ui.components.NoteDialog
 import com.donnydon.audimax.ui.components.SkipButton
+import com.donnydon.audimax.ui.components.mainColor
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
@@ -165,8 +165,7 @@ private fun coverColor(path: String?): Color? {
         value = path?.let {
             withContext(Dispatchers.IO) {
                 val bitmap = BitmapFactory.decodeFile(it, BitmapFactory.Options().apply { inSampleSize = 8 }) ?: return@withContext null
-                val palette = Palette.from(bitmap).generate()
-                (palette.vibrantSwatch ?: palette.dominantSwatch)?.rgb?.let(::Color)
+                mainColor(bitmap)?.let(::Color)
             }
         }
     }

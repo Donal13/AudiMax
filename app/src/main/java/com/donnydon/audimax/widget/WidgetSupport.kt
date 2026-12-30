@@ -39,6 +39,7 @@ import androidx.glance.semantics.contentDescription
 import androidx.glance.semantics.semantics
 import androidx.glance.text.FontWeight
 import androidx.glance.text.Text
+import androidx.glance.text.TextAlign
 import androidx.glance.text.TextStyle
 import androidx.glance.unit.ColorProvider
 import androidx.media3.common.util.UnstableApi
@@ -65,6 +66,7 @@ import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.debounce
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.yield
 import java.io.File
 
 /** Coalesces widget refresh requests so bursts of player events cause one redraw. */
@@ -111,22 +113,26 @@ internal val Context.container: AppContainer get() = (applicationContext as Audi
 /** Runs commands against the playback service from a widget tap. */
 @UnstableApi
 object WidgetCommands {
-    suspend fun run(context: Context, startsPlayback: Boolean, block: suspend (AppContainer, BookPlayer) -> Unit) {
+    suspend fun run(context: Context, block: suspend (AppContainer, BookPlayer) -> Unit) {
         withContext(Dispatchers.Main) {
             val app = context.applicationContext
             val token = SessionToken(app, ComponentName(app, PlaybackService::class.java))
             val controller = MediaController.Builder(app, token).buildAsync().await(app)
             try {
-                val player = app.container.nowPlaying.player ?: return@withContext
-                block(app.container, player)
-                // Stay bound until the service has moved itself to the foreground; unbinding at
-                // once could let it stop before that.
-                delay(if (startsPlayback) 3_000 else 300)
+                app.container.nowPlaying.player?.let { block(app.container, it) }
             } finally {
-                controller.release()
+                // Stay bound until the service has moved itself to the foreground; unbinding at
+                // once could let it stop before that. Not here, as the next tap is only handled
+                // once this one returns.
+                app.container.scope.launch(Dispatchers.Main) {
+                    delay(HOLD_MS)
+                    controller.release()
+                }
             }
         }
     }
+
+    private const val HOLD_MS = 3_000L
 
     /** Loads the last book if the player is empty. Returns false when there is none. */
     suspend fun ensureLoaded(c: AppContainer, p: BookPlayer): Boolean {
@@ -137,6 +143,8 @@ object WidgetCommands {
         val book = c.library.playable(id) ?: return false
         p.open(book, book.book.positionMs)
         p.prepare()
+        // The service sets the book's own speed right after this; a new one has to come later.
+        yield()
         return true
     }
 }
@@ -147,7 +155,8 @@ enum class WidgetCommand { PLAY_PAUSE, BACK, FORWARD, PREVIOUS, NEXT, BOOKMARK, 
 class CommandAction : ActionCallback {
     override suspend fun onAction(context: Context, glanceId: GlanceId, parameters: ActionParameters) {
         val command = parameters[COMMAND]?.let { WidgetCommand.valueOf(it) } ?: return
-        WidgetCommands.run(context, startsPlayback = command == WidgetCommand.PLAY_PAUSE) { c, p ->
+        WidgetCommands.run(context) { c, p ->
+            val wasClosed = p.book == null
             if (!WidgetCommands.ensureLoaded(c, p)) return@run
             when (command) {
                 WidgetCommand.PLAY_PAUSE -> PlayerConnection.toggle(p)
@@ -155,7 +164,11 @@ class CommandAction : ActionCallback {
                 WidgetCommand.FORWARD -> p.skipForward()
                 WidgetCommand.PREVIOUS -> p.previousChapter()
                 WidgetCommand.NEXT -> p.nextChapter()
-                WidgetCommand.SLEEP -> c.sleepTimer.toggle()
+                WidgetCommand.SLEEP -> {
+                    c.sleepTimer.toggle()
+                    // The timer ends with the player, which Android would close again if nothing played.
+                    if (wasClosed) PlayerConnection.resume(p)
+                }
                 WidgetCommand.SPEED -> {
                     val now = p.playbackParameters.speed
                     p.setPlaybackSpeed(SPEEDS.firstOrNull { it > now + 0.01f } ?: SPEEDS.first())
@@ -179,7 +192,7 @@ class CommandAction : ActionCallback {
 class PlayBookAction : ActionCallback {
     override suspend fun onAction(context: Context, glanceId: GlanceId, parameters: ActionParameters) {
         val id = parameters[BOOK_ID] ?: return
-        WidgetCommands.run(context, startsPlayback = true) { c, p ->
+        WidgetCommands.run(context) { c, p ->
             if (p.book?.id == id) {
                 PlayerConnection.toggle(p)
                 return@run
@@ -203,14 +216,20 @@ internal fun command(c: WidgetCommand): Action =
 // ---- Shared pieces ---------------------------------------------------------------------------
 
 @Composable
-internal fun WidgetCover(art: Bitmap?, modifier: GlanceModifier, iconSize: Dp = 28.dp) {
+internal fun WidgetCover(
+    art: Bitmap?,
+    modifier: GlanceModifier,
+    iconSize: Dp = 28.dp,
+    background: ColorProvider = GlanceTheme.colors.primaryContainer,
+    tint: ColorProvider = GlanceTheme.colors.onPrimaryContainer,
+) {
     if (art != null) {
         Image(ImageProvider(art), contentDescription = null, contentScale = ContentScale.Crop, modifier = modifier)
     } else {
-        Box(modifier = modifier.background(GlanceTheme.colors.primaryContainer), contentAlignment = Alignment.Center) {
+        Box(modifier = modifier.background(background), contentAlignment = Alignment.Center) {
             Image(
                 ImageProvider(R.drawable.ic_widget_book), contentDescription = null,
-                colorFilter = ColorFilter.tint(GlanceTheme.colors.onPrimaryContainer),
+                colorFilter = ColorFilter.tint(tint),
                 modifier = GlanceModifier.size(iconSize),
             )
         }
@@ -230,7 +249,8 @@ internal fun IconButton(
     text: String? = null,
 ) {
     var m = GlanceModifier.size(size).cornerRadius(size / 2).clickable(action).semantics { contentDescription = label }
-    if (background != null) m = m.background(background)
+    // A picture, because colours can't be rounded before Android 12.
+    if (background != null) m = m.background(ImageProvider(R.drawable.widget_circle), colorFilter = ColorFilter.tint(background))
     Box(modifier = m, contentAlignment = Alignment.Center) {
         Image(
             ImageProvider(icon), contentDescription = null,
@@ -239,7 +259,11 @@ internal fun IconButton(
         if (text != null) {
             Text(
                 text = text,
-                style = TextStyle(color = tint, fontSize = 8.sp, fontWeight = FontWeight.Bold),
+                // It has to stay inside the arrow, however large the listener likes text.
+                style = TextStyle(
+                    color = tint, fontWeight = FontWeight.Bold,
+                    fontSize = (8 / LocalContext.current.resources.configuration.fontScale).sp,
+                ),
                 // The arrow's circle sits slightly below the middle of the icon.
                 modifier = GlanceModifier.padding(top = 2.dp),
             )
@@ -255,10 +279,13 @@ internal fun Label(
     maxLines: Int = 1,
     color: ColorProvider = GlanceTheme.colors.onSurfaceVariant,
     modifier: GlanceModifier = GlanceModifier,
+    align: TextAlign = TextAlign.Start,
 ) {
     Text(
         text = text, maxLines = maxLines, modifier = modifier,
-        style = TextStyle(color = color, fontSize = size.sp, fontWeight = if (bold) FontWeight.Bold else FontWeight.Normal),
+        style = TextStyle(
+            color = color, fontSize = size.sp, fontWeight = if (bold) FontWeight.Bold else FontWeight.Normal, textAlign = align,
+        ),
     )
 }
 
